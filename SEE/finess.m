@@ -1,35 +1,28 @@
-function [sum_sec_rate,sum_rate,sum_rate_eve] = finess(K,bar_g,bar_g_eve,w,z,noise)
+function r = finess(F, eve, cfg, W, z)
+%FINESS Compute user rates, leakage, SSR and SEE from normalized channels.
+% Without supplied beams, use the equal-power design (23) with zero AN.
+if nargin == 3
+    power = cfg.Pmax / size(F, 1);
+    directions = (eye(size(F, 2)) + power * (F' * F)) \ F';
+    lengths = vecnorm(directions, 2, 1);
+    assert(all(isfinite(lengths) & lengths > 0), 'Undefined beamforming direction.');
+    W = sqrt(power) * directions ./ lengths;
+    z = zeros(2, 1);
+end
 
-
-        for i = 1:K
-            sum_gw_gz(i) = (bar_g(i,:)*z)' * (bar_g(i,:)*z); 
-            for j = 1:K
-                if j ~= i
-                 sum_gw_gz(i) = sum_gw_gz(i) + (bar_g(i,:)*w(:,j))' * (bar_g(i,:)*w(:,j));
-                end
-            end
-        end
-
-
-    for i = 1:K
-        inter_eve(i) = ((bar_g_eve*z)'*(bar_g_eve*z));
-        for j = 1:K
-            if j ~= i
-                inter_eve(i) = inter_eve(i) + (bar_g_eve*w(:,j))'*(bar_g_eve*w(:,j));
-            end
-        end
-    end
-
-    for i = 1:K
-        r_temp(i) = real(log2(1 + ((bar_g(i,:)*w(:,i))'*(bar_g(i,:)*w(:,i)))/(sum_gw_gz(i) + noise)));
-        r_eve_temp(i) = real(log2(1 + ((bar_g_eve*w(:,i))'*(bar_g_eve*w(:,i)))/(inter_eve(i) + noise)));
-    end
-
-    sum_sec_rate = 0;
-    sum_rate = 0;
-    sum_rate_eve = 0;
-    for i = 1:K
-        sum_sec_rate = sum_sec_rate + max(r_temp(i) - r_eve_temp(i),0);
-        sum_rate = sum_rate + r_temp(i);
-        sum_rate_eve = sum_rate_eve + r_eve_temp(i);
-    end
+% Equations (11)-(14). Interference excludes the desired stream.
+received = abs(F * W).^2;
+leakage = abs(eve * W).^2;
+r.signal = diag(received);
+r.leakSignal = leakage.';
+received(1:size(F, 1)+1:end) = 0;
+r.interference = 1 + abs(F * z).^2 + sum(received, 2);
+eveInterference = 1 + abs(eve * z)^2 + ...
+    (ones(size(F, 1)) - eye(size(F, 1))) * r.leakSignal;
+r.user = log2(1 + r.signal ./ r.interference);
+r.eve = log2(1 + r.leakSignal ./ eveInterference);
+r.secure = max(r.user - r.eve, 0);
+r.SSR = sum(r.secure);
+r.power = norm(W, 'fro')^2 + norm(z)^2;
+r.SEE = r.SSR / (r.power + cfg.Pc);
+end

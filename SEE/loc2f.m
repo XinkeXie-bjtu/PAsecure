@@ -1,87 +1,30 @@
-function [f,f_eve] = loc2f(x_pin_1,x_pin_2,mode,gmode,psi_b,psi_eve,D,H,lambda,eta1,lambda_G,noise)
-size_psi_b = size(psi_b);
-K = size_psi_b(1);
-N_1 = length(x_pin_1);
-N_2 = length(x_pin_2);
-
-
-zeta = 0.0092;
-
-y1=D/6;
-y2=-D/6;
-
-
-% pinching antenna coordinates, mode=1 for parallel，2:orthogonal
-size_x_1 = size(x_pin_1);
-if size_x_1(1)==1
-    x_pin_1 = x_pin_1';
-end
-size_x_2 = size(x_pin_2);
-if size_x_2(1)==1
-    x_pin_2 = x_pin_2';
-end
-if mode==1
-    psi_1 = [x_pin_1, ones(size(x_pin_1))*y1, ones(size(x_pin_1))*H];
-    psi_2 = [x_pin_2, ones(size(x_pin_2))*y2, ones(size(x_pin_2))*H];
-    psi_1_0 = [-D, y1, H];
-    psi_2_0 = [-D, y2, H];
-elseif mode==2
-    psi_1 = [x_pin_1, zeros(size(x_pin_1)), ones(size(x_pin_1))*H];
-    psi_2 = [zeros(size(x_pin_2)), x_pin_2, ones(size(x_pin_2))*H];
-    psi_1_0 = [-D, 0, H];
-    psi_2_0 = [0, -D, H];
-
-else
-    disp('error: please choose one mode for parallel placement or orthogonal placement');
+function [F, eve] = loc2f(x, users, eavesdropper, layout, cfg)
+%LOC2F Rows are noise-normalized effective channels h^H G, (2)-(10).
+% x is 2-by-N. Preserve the archive's guide order (x first, then y).
+s = x(1, :).';
+t = x(2, :).';
+one = ones(cfg.N, 1);
+height = cfg.H * one;
+switch layout
+    case 'parallel'
+        pa = [s, cfg.offset * one, height; t, -cfg.offset * one, height];
+    case 'orthogonal'
+        pa = [s, 0 * one, height; 0 * one, t, height];
+    otherwise
+        error('PAsecure:Layout', 'Unknown placement %s.', layout);
 end
 
-% G
-if gmode==1 % In-waveguide phase shifts
-for i=1:N_1
-    g_1(i)=1/sqrt(N_1)*exp(-1i*2*pi*norm(psi_1_0-psi_1(i,:))/lambda_G);
+% The feed is at -D on each axis. Both propagation phases are negative.
+gamma = cfg.zeta + 1i * 2 * pi * cfg.neff / cfg.lambda;
+g = exp(-gamma * ([s, t] + cfg.D)) / sqrt(cfg.N);
+G = blkdiag(g(:, 1), g(:, 2));
+receivers = [users; eavesdropper];
+H = complex(zeros(size(receivers, 1), 2 * cfg.N));
+for k = 1:size(receivers, 1)
+    distance = vecnorm(pa - receivers(k, :), 2, 2);
+    H(k, :) = (exp(-1i * 2 * pi * distance / cfg.lambda) ./ distance).';
 end
-for i=1:N_2
-    g_2(i)=1/sqrt(N_2)*exp(-1i*2*pi*norm(psi_2_0-psi_2(i,:))/lambda_G);
+effective = (cfg.lambda / (4 * pi * sqrt(cfg.noisePower))) * (H * G);
+F = effective(1:end-1, :);
+eve = effective(end, :);
 end
-elseif gmode==2 % In-waveguide phase shifts and attenuation
-    for i=1:N_1
-        g_1(i)=1/sqrt(N_1)*exp(-(zeta + 1i*2*pi/lambda_G)*norm(psi_1_0-psi_1(i,:)));
-    end
-    for i=1:N_2
-        g_2(i)=1/sqrt(N_2)*exp(-(zeta + 1i*2*pi/lambda_G)*norm(psi_2_0-psi_2(i,:)));
-    end
-else
-    disp('error: please choose one gmode for G');
-end
-G = [g_1', zeros(size(g_1')); zeros(size(g_2')), g_2']; %2N*2
-
- 
-% h K*2N  h_eve 2N
-for k = 1:K
-    for n = 1:N_1+N_2
-        if n<=N_1
-            h(k,n)=eta1*exp(-1i*2*pi*norm(psi_b(k,:)-psi_1(n,:))/lambda)/norm(psi_b(k,:)-psi_1(n,:));
-        else
-            h(k,n)=eta1*exp(-1i*2*pi*norm(psi_b(k,:)-psi_2(n-N_1,:))/lambda)/norm(psi_b(k,:)-psi_2(n-N_1,:));
-        end
-    end
-end
-
-
-
-for n = 1:N_1+N_2
-    if n<=N_1
-        h_eve(n)=eta1*exp(-1i*2*pi*norm(psi_eve-psi_1(n,:))/lambda)/norm(psi_eve-psi_1(n,:));
-    else
-        h_eve(n)=eta1*exp(-1i*2*pi*norm(psi_eve-psi_2(n-N_1,:))/lambda)/norm(psi_eve-psi_2(n-N_1,:));
-    end
-end
-
-% f  K*2
-f = h*G;
-f_eve = h_eve*G;
-
-
-f = f/sqrt(noise);
-f_eve = f_eve/sqrt(noise);
-

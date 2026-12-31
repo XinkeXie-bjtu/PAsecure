@@ -1,105 +1,120 @@
-clear;clc;
-
-% system setting 
-K = 2; %number of users 2,3,4
-L = 1; %number of Eves
-N_T = 2;% number of waveguides
-N=2; % number of pinching antenna in one waveguide
-
-lambda = 3e8/6e9;
-eta1 = lambda /4/pi;
-lambda_G = 3 * 10^8/ (6 * 10^9)/ 1.4; % lambda/n_neff
-
-P_c = 0.5;
-noise = 1;
-noise1 = 10^(-10);
-xi = 0.1;%QoS requirement
-
-D = 10;
-H=3;
-mode = 2;%1: parallel，2:orthogonal
-gmode = 1; % 1:In-waveguide phase shifts, 2:In-waveguide phase shifts and attenuation
-scheme = 4;
-
-P_max = 1;
-
-load('data/in/data_2K_10D_1000N_2rng.mat')
-
-
-rng(5);
-
-start = 1;
-num = 1000;
-
-
-
-start_time = datestr(now,'yyyymmdd_HHMMSS');
-
-parfor n = start:num
-
-% loc_x_user
-
-psi_b = squeeze(psi_b_set(n,:,:));
-
-% loc_x_eve
-psi_eve = squeeze(psi_eve_set(n,:));
-
-
-[xbest,ff,SR1,SRE1,SSR1]=PSO_x(K,D,N_T,N,H,P_max,mode,gmode,scheme,psi_b,psi_eve,lambda,eta1,lambda_G,noise,noise1);
-
-
-x_pin_1 = xbest(1:N);
-x_pin_2 = xbest(N+1:end);
-x_pin_1 = x_pin_1';
-x_pin_2 = x_pin_2';
-
-try
-
-[f,f_eve] = loc2f(x_pin_1,x_pin_2,mode,gmode,psi_b,psi_eve,D,H,lambda,eta1,lambda_G,noise1);
-bar_g = f;
-bar_g_eve = f_eve;
-
-[bar_w,bar_z,bar_a,bar_b,bar_beta,bar_f,bar_g_v,bar_h] = SRM_initialization_new(K,N_T,P_max,P_c,noise,xi,bar_g,bar_g_eve);
-
-[w,z,SRM,SR2,SRE2,SRM_seq,r_temp,r_eve_temp,total_power] = SRM_wz(K,N_T,P_max,P_c,noise,bar_g,bar_g_eve,bar_w,bar_z,bar_a,bar_b,bar_beta,bar_h);
-
-SSR2 = SRM;
-
-
-SSR1_set(n) = SSR1;
-SR1_set(n) = SR1;
-SRE1_set(n) = SRE1;
-SSR2_set(n) = SSR2;
-SR2_set(n) = SR2;
-SRE2_set(n) = SRE2;
-
-x_pin_1_set(n,:,:) = x_pin_1;
-x_pin_2_set(n,:,:) = x_pin_2;
-w_set(n,:,:) = w;
-z_set(n,:,:) = z;
-
-catch ME
-    warning('The %d iteration error: %s', n, ME.message);
-    SSR1_set(n) = NaN;
-    SR1_set(n)  = NaN;
-    SRE1_set(n) = NaN;
-    SSR2_set(n) = NaN;
-    SR2_set(n)  = NaN;
-    SRE2_set(n) = NaN;
-
-    x_pin_1_set(n,:,:) = NaN;
-    x_pin_2_set(n,:,:) = NaN;
-    w_set(n,:,:)       = NaN;
-    z_set(n,:,:)       = NaN;
+function outputFile = main(layout, method, locationFile)
+%MAIN SSR simulation. Run from the SSR directory.
+if nargin < 1
+    layout = 'orthogonal';
+end
+if nargin < 2
+    method = 'PSO';
+end
+layout = validatestring(layout, {'parallel', 'orthogonal'});
+method = validatestring(method, {'PSO', 'ES-0.4'});
+root = fileparts(mfilename('fullpath'));
+if nargin < 3
+    locationFile = fullfile(root, 'data', 'in', 'data_2K_10D_1000N_2rng.mat');
+end
+if isempty(which('cvx_begin'))
+    error('PAsecure:CVX', 'Stage two requires CVX with SDPT3 and MOSEK.');
 end
 
-    disp(n);
-    disp(SSR2_set(n));
+% Table III and Section V. Distances in m, powers in W.
+cfg.K = 2;
+cfg.N = 2;
+cfg.D = 10;
+cfg.H = 3;
+cfg.lambda = 3e8 / 6e9;
+cfg.neff = 1.4;
+cfg.delta = cfg.lambda / 2;
+cfg.noisePower = 1e-10;   % -70 dBm. Normalize the channels once.
+cfg.Pmax = 1;             % 30 dBm
+cfg.Pc = 0.1;             % 20 dBm
+cfg.offset = cfg.D / 6;   % Section III: parallel waveguides D/3 apart
+cfg.zeta = 0;             % Phase only. Set to 0.0092 for the archive loss model.
+cfg.particles = 5000;
+cfg.inertia = 0.8;
+cfg.learning = [1.5, 1.5];
+cfg.maxVelocity = 3;
+cfg.psoIterations = 100;
+cfg.esStep = 0.4;
+cfg.seed = 5;
+cfg.initialRate = 0.1;    % Initialization only, not a constraint of P1/P2
+cfg.scaIterations = 100;
+cfg.tolerance = 1e-4;
 
+locations = load(locationFile, 'psi_b_set', 'psi_eve_set');
+users = locations.psi_b_set;
+eves = locations.psi_eve_set;
+count = size(users, 1);
+assert(isequal(size(users), [count, cfg.K, 3]) && isequal(size(eves), [count, 3]), ...
+    'Unexpected user or Eve coordinates.');
+data.start_time = datestr(now, 'yyyymmdd_HHMMSS');
+data.cfg = cfg;
+data.mode = 1 + strcmp(layout, 'orthogonal');
+data.method = method;
+data.K = cfg.K;
+data.N_T = 2;
+data.N = cfg.N;
+data.P_max = cfg.Pmax;
+data.scheme = 4;
+data.locations = locations;
+positions = zeros(count, 2 * cfg.N);
+seed = cfg.seed;
+K = cfg.K;
+parfor i = 1:count
+    points = reshape(users(i, :, :), K, 3);
+    if strcmp(method, 'PSO')
+        stream = RandStream('mt19937ar', 'Seed', seed + i - 1);
+        x = PSO_x(points, eves(i, :), layout, cfg, stream);
+    else
+        x = ES_x(points, eves(i, :), layout, cfg);
+    end
+    positions(i, :) = reshape(x.', 1, []);
 end
+for name = {'SR1_set','SRE1_set','SSR1_set','SR2_set','SRE2_set','SSR2_set'}
+    data.(name{1}) = nan(1, count);
+end
+data.x_pin_1_set = positions(:, 1:cfg.N);
+data.x_pin_2_set = positions(:, cfg.N+1:end);
+data.w_set = complex(nan(count, 2, cfg.K));
+data.z_set = complex(nan(count, 2));
+data.status = strings(count, 1);
+data.iterations = zeros(count, 1);
 
-end_time = datestr(now,'yyyymmdd_HHMMSS');
-filename = ['data/out/data_' datestr(now,'yyyymmdd_HHMMSS') '.mat'];
-save(filename, 'K','N_T','N','P_max','mode','scheme','SSR1_set','SR1_set','SRE1_set','SSR2_set','SR2_set','SRE2_set','x_pin_1_set','x_pin_2_set','w_set','z_set','start_time','end_time');
-
-
+for i = 1:count
+    x = reshape(positions(i, :), cfg.N, 2).';
+    if any(~isfinite(x(:))) || any(abs(x(:)) > cfg.D + 1e-9) || ...
+            any(diff(x, 1, 2) < cfg.delta - 1e-9, 'all')
+        data.status(i) = "Invalid placement";
+        continue
+    end
+    points = reshape(users(i, :, :), cfg.K, 3);
+    [F, e] = loc2f(x, points, eves(i, :), layout, cfg);
+    first = finess(F, e, cfg);
+    data.SR1_set(i) = sum(first.user);
+    data.SRE1_set(i) = sum(first.eve);
+    data.SSR1_set(i) = first.SSR;
+    try
+        [W, z, last, history, converged] = SRM_wz(F, e, cfg);
+    catch err
+        if ~strcmp(err.identifier, 'PAsecure:Solver')
+            rethrow(err)
+        end
+        data.status(i) = string(err.message);
+        continue
+    end
+    data.iterations(i) = numel(history);
+    if converged
+        data.status(i) = "Converged";
+    else
+        data.status(i) = "Iteration limit";
+    end
+    data.SR2_set(i) = sum(last.user);
+    data.SRE2_set(i) = sum(last.eve);
+    data.SSR2_set(i) = last.SSR;
+    data.w_set(i, :, :) = reshape(W, 1, 2, cfg.K);
+    data.z_set(i, :) = z.';
+end
+data.end_time = datestr(now, 'yyyymmdd_HHMMSS');
+outputFile = [tempname(fullfile(root, 'data', 'out')), '.mat'];
+save(outputFile, '-struct', 'data');
+fprintf('Saved %s\n', outputFile);
+end

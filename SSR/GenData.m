@@ -1,21 +1,20 @@
-K = 2; %number of users 2,3,4
-
-D = 10;
-
-rng(2);
-
-num = 1000;
-
-for n = 1:num
-
-    % loc_x_user
-    for i = 1:K
-        psi_b(i,:) = [rand(1)*D*2 - D, rand(1)*D*2 - D, 0];
-    end
-    % loc_x_eve
-    psi_eve = [rand(1)*D*2 - D, rand(1)*D*2 - D, 0];
-    
-    psi_b_set(n,:,:)=psi_b;
-    psi_eve_set(n,:)=psi_eve;
+% Generate locations in a fresh file without replacing the published input.
+root = fileparts(mfilename('fullpath'));
+folder = fullfile(root, 'data', 'in');
+if ~isfolder(folder)
+    mkdir(folder);
 end
-save('data/in/data_2K_10D_1000N_2rng.mat','psi_b_set','psi_eve_set');
+stream = RandStream('mt19937ar', 'Seed', 2);
+count = 1000;
+K = 2;
+D = 10;
+psi_b_set = zeros(count, K, 3);
+psi_eve_set = zeros(count, 3);
+for i = 1:count
+    coords = D * (2 * rand(stream, 2, K + 1) - 1);
+    psi_b_set(i, :, 1:2) = reshape(coords(:, 1:K).', 1, K, 2);
+    psi_eve_set(i, 1:2) = coords(:, end).';
+end
+outputFile = [tempname(folder), '.mat'];
+save(outputFile, 'psi_b_set', 'psi_eve_set');
+fprintf('Saved %s\n', outputFile);
